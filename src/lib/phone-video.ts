@@ -1,0 +1,55 @@
+import { packVoiceDied, sayWith } from "./device-say";
+import type { Kit } from "./marketing/phone";
+import { CUT, FPS, phrases, sceneTimes, speaks, spread, type Word } from "./marketing/timing";
+import { caption, change, cutOut, headline, scene, type G, type Pic, type Shot, type Stage } from "./studio-draw";
+
+/** Makes the real video file on this phone or computer: scenes, cuts, captions, voice, sounds and music. Loaded only when it's needed. */
+export interface Made { full: Blob; clean: Blob | null; poster: Blob; seconds: number; voice: string | null }
+export interface Spoken { sound: AudioBuffer; seconds: number; words: Word[] }
+const RATE = 48000, ease = (x: number) => x * x * (3 - 2 * x);
+
+export async function makeVideo(kit: Kit, at: (done: number, what: string) => void, stop: () => boolean = () => false, from = `/api/ad-kit/${kit.id}`): Promise<Made> {
+  const { W, H } = kit, mb = await import("mediabunny"), old = "I can't make videos in this browser. Update your phone, or use the computer app."; if (typeof VideoEncoder === "undefined" || !(await mb.canEncodeVideo("avc", { width: W, height: H, bitrate: 6e6 }))) throw new Error(old);
+  const get = async (part: string) => { const r = await fetch(`${from}/${part}`); if (!r.ok) throw new Error((await r.json().catch(() => null))?.error?.message ?? "A part of the video didn't load. Try again."); return r; };
+  const face = `Ad ${kit.style.font}`; if (![...document.fonts].some((f) => f.family.includes(face))) document.fonts.add(await new FontFace(face, await (await get("font")).arrayBuffer()).load());
+  const pics: Pic[] = [], maps: ImageBitmap[] = []; for (let n = 0; n < kit.photos; n++) { const b = await get(`photo-${n}`).then((r) => r.blob()).then((x) => createImageBitmap(x)).catch((e) => { if (n < kit.photos - 1 || pics.length) return null; throw e; }); if (b) { maps.push(b); pics.push({ w: b.width, h: b.height, img: b, cut: cutOut(b, b.width, b.height) }); } at(0.01 + (0.06 * (n + 1)) / kit.photos, "Looking at the photos"); }
+  const said = await sayWith(kit, get, (x, what) => at(0.07 + 0.23 * x, what)), last = kit.scenes.length - 1, { len, at: starts, total } = sceneTimes(kit.scenes.map((s, n) => ({ say: s.say, seconds: said.lines[n]?.seconds ?? null }))), frames = Math.round(total * FPS), first = starts.map((t) => Math.round(t * FPS)), c = Math.round(CUT * FPS);
+  at(0.31, "Mixing the sound"); const sound = await mix(kit, get, said.lines, starts, len, total); if (!(await mb.canEncodeAudio("aac", { numberOfChannels: 2, sampleRate: RATE, bitrate: 160_000 }))) (await import("@mediabunny/aac-encoder")).registerAacEncoder();
+
+  // Moving scenes made by AI, or filmed by the owner. One that can't be read is drawn from the photos instead.
+  const films = new Map<number, { frame: (t: number) => Promise<HTMLCanvasElement | OffscreenCanvas | null>; close: () => void }>();
+  for (const [n, s] of kit.scenes.entries()) if (s.clip) { try { const r = await fetch(s.clip); if (!r.ok) throw new Error(String(r.status)); const input = new mb.Input({ source: new mb.BlobSource(await r.blob()), formats: mb.ALL_FORMATS }), track = await input.getPrimaryVideoTrack(); if (!track || !(await track.canDecode())) throw new Error("can't read"); const long = await track.computeDuration(), k = Math.min(1, Math.max(W, H) / Math.max(track.displayWidth, track.displayHeight)), sink = new mb.CanvasSink(track, { poolSize: 2, width: Math.round((track.displayWidth * k) / 2) * 2, height: Math.round((track.displayHeight * k) / 2) * 2, fit: "fill" }), need = len[n] + CUT, slow = Math.min(1, Math.max(0.6, long / need)); // a short clip runs a little slower, then holds its last picture
+      const times = Array.from({ length: Math.ceil(need * FPS) + 2 }, (_, i) => Math.min(long - 0.04, (i / FPS) * slow)), run = sink.canvasesAtTimestamps(times); let i = -1, now: any = null; films.set(n, { frame: async (t) => { const want = Math.min(times.length - 1, Math.round(t * FPS)); while (i < want) { const x = await run.next(); if (x.done) break; if (x.value) now = x.value.canvas; i++; } return now; }, close: () => void run.return?.() }); } catch (e) { console.warn("clip", n, e); } }
+
+  const stage: Stage = { W, H, style: kit.style, face, pics, product: kit.product, cta: kit.cta }, shots: Shot[] = kit.scenes.map((s, n) => ({ n, look: s.look, show: s.show, points: s.points, pic: s.photo % pics.length, clip: null })), real = pics.flatMap((p, i) => (p.cut ? [] : [i]));
+  // A shop photo on plain white looks dull full screen. A real scene is better there, and without one the product flies in instead.
+  for (const s of shots) if (s.look === "photo" && pics[s.pic].cut) { if (real.length) s.pic = real[s.n % real.length]; else s.look = s.n % 2 ? "close" : "float"; }
+  // Two files from one run: the full ad, and one without the name and button for TikTok, which doesn't allow them.
+  const outs = await Promise.all((kit.clean ? [true, false] : [true]).map(async (full) => { const canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H; const g = canvas.getContext("2d", { alpha: false })!, target = new mb.BufferTarget(), out = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target }), v = new mb.CanvasSource(canvas, { codec: "avc", bitrate: 7e6, keyFrameInterval: 2 }), a = new mb.AudioBufferSource({ codec: "aac", bitrate: 160_000 }); out.addVideoTrack(v, { frameRate: FPS }); out.addAudioTrack(a); await out.start(); return { full, canvas, g, target, out, v, a }; }));
+  const say = kit.scenes.map((s, n) => { const base = speaks(starts, n), v = said.lines[n]; return phrases(v ? v.words.map((w) => ({ ...w, at: base + w.at, end: base + w.end })) : spread(s.say, base, starts[n] + len[n] - 0.3)); }), long = (n: number) => len[n] + (n < last ? CUT : 0);
+  const draw = (g: G, n: number, k: number, T: number) => scene(g, stage, shots[n], k / FPS, long(n), T); let poster: Blob | null = null; const wantPoster = Math.round(Math.min(1.1, len[0] * 0.6) * FPS), sounds = outs.map((o) => o.a.add(sound).then(() => o.a.close()));
+  try {
+    for (let f = 0; f < frames; f++) {
+      if (stop()) throw new Error("Stopped."); let n = last; while (n && f < first[n]) n--; const k = f - first[n], t = f / FPS, base = outs[0].g, cutting = n > 0 && k < c; for (const m of cutting ? [n - 1, n] : [n]) { const film = films.get(m); shots[m].clip = film ? await film.frame((f - first[m]) / FPS) : null; }
+      if (cutting) change(base, W, H, kit.style.cuts[n % kit.style.cuts.length], ease((k + 1) / (c + 1)), (g) => draw(g, n - 1, f - first[n - 1], t), (g) => draw(g, n, k, t)); else { draw(base, n, k, t); if (n && films.has(n - 1)) { films.get(n - 1)!.close(); films.delete(n - 1); shots[n - 1].clip = null; } }
+      outs[1]?.g.drawImage(outs[0].canvas, 0, 0); const photo = !!shots[n].clip || ["photo", "close"].includes(shots[n].look);
+      for (const o of outs) { caption(o.g, stage, say[n], t, starts[n] + len[n], { photo }); if (o.full) headline(o.g, stage, shots[n], k / FPS, len[n], n === last); }
+      if (f === wantPoster) poster = await new Promise<Blob | null>((ok) => outs[0].canvas.toBlob(ok, "image/jpeg", 0.88));
+      await Promise.all(outs.map((o) => o.v.add(t, 1 / FPS))); if (f % 6 === 0) { at(0.33 + (0.65 * f) / frames, "Making the video"); await new Promise((r) => setTimeout(r)); }
+    }
+    await Promise.all(sounds); for (const o of outs) { o.v.close(); await o.out.finalize(); }
+  } catch (e) { for (const o of outs) await o.out.cancel().catch(() => {}); throw e; } finally { maps.forEach((p) => p.close()); for (const x of films.values()) x.close(); }
+  const file = (o: (typeof outs)[number]) => new Blob([o.target.buffer!], { type: "video/mp4" }); if (!poster) throw new Error("The video didn't work. Try again."); at(1, "Saving it"); return { full: file(outs[0]), clean: outs[1] ? file(outs[1]) : null, poster, seconds: Math.round(total * 100) / 100, voice: said.by };
+}
+export { packVoiceDied };
+
+/** Voice, music that steps back while someone speaks, and small sounds on the cuts. The sounds are made here from noise and tones, so nobody else owns them. Loudness is evened out at the end. */
+async function mix(kit: Kit, get: (p: string) => Promise<Response>, said: (Spoken | null)[], at: number[], len: number[], total: number): Promise<AudioBuffer> {
+  const o = new OfflineAudioContext(2, Math.ceil(total * RATE), RATE), voiced = said.some(Boolean);
+  if (kit.music) { const m = o.createBufferSource(), v = o.createGain(), fade = o.createGain(), high = voiced ? 0.42 : 0.8; m.buffer = await o.decodeAudioData(await (await get("music")).arrayBuffer()); m.loop = true; m.connect(v).connect(fade).connect(o.destination); v.gain.setValueAtTime(high, 0); said.forEach((s, n) => { if (!s) return; const a = speaks(at, n); v.gain.setTargetAtTime(high * 0.4, a, 0.05); v.gain.setTargetAtTime(high, a + s.seconds, 0.12); }); fade.gain.setValueAtTime(1, Math.max(0, total - 0.9)); fade.gain.linearRampToValueAtTime(0, total); m.start(); }
+  said.forEach((s, n) => { if (!s) return; const b = o.createBufferSource(); b.buffer = s.sound; b.connect(o.destination); b.start(speaks(at, n)); });
+  const soft = kit.style.move === "slow", noise = new AudioBuffer({ length: RATE, sampleRate: RATE, numberOfChannels: 1 }), x = noise.getChannelData(0); let seed = 7; for (let i = 0; i < x.length; i++) { seed = (seed * 16807) % 2147483647; x[i] = seed / 1073741823 - 1; }
+  at.forEach((t, n) => { const loud = soft ? 0.05 : 0.13; if (n) { const b = o.createBufferSource(), f = o.createBiquadFilter(), v = o.createGain(); b.buffer = noise; f.type = "bandpass"; f.Q.value = 0.9; const a = Math.max(0, t - 0.06); f.frequency.setValueAtTime(350, a); f.frequency.exponentialRampToValueAtTime(soft ? 1400 : 3800, a + 0.17); f.frequency.exponentialRampToValueAtTime(300, a + 0.4); v.gain.setValueAtTime(0.0001, a); v.gain.exponentialRampToValueAtTime(loud, a + 0.14); v.gain.exponentialRampToValueAtTime(0.0001, a + 0.42); b.connect(f).connect(v).connect(o.destination); b.start(a, 0.1, 0.45); }
+    const pops = kit.scenes[n].look === "points" ? kit.scenes[n].points.map((_, i) => 0.45 + i * 0.5) : n === at.length - 1 ? [0.78] : []; if (!soft) for (const d of pops) if (d < len[n]) { const p = o.createOscillator(), v = o.createGain(); p.frequency.setValueAtTime(520, t + d); p.frequency.exponentialRampToValueAtTime(980, t + d + 0.07); v.gain.setValueAtTime(0.0001, t + d); v.gain.exponentialRampToValueAtTime(0.11, t + d + 0.012); v.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.13); p.connect(v).connect(o.destination); p.start(t + d); p.stop(t + d + 0.15); } });
+  const r = await o.startRendering(), ch = [r.getChannelData(0), r.getChannelData(1)]; let sum = 0; for (const y of ch) for (let i = 0; i < y.length; i++) sum += y[i] * y[i]; const loud = Math.sqrt(sum / (2 * r.length)); if (loud > 1e-4) { const k = Math.min(0.17 / loud, 4), lim = 0.84; for (const y of ch) for (let i = 0; i < y.length; i++) { const z = y[i] * k, a = Math.abs(z); y[i] = a <= 0.6 ? z : Math.sign(z) * (0.6 + (lim - 0.6) * Math.tanh((a - 0.6) / (lim - 0.6))); } } return r;
+}

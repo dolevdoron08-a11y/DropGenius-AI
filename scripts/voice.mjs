@@ -1,0 +1,8 @@
+// Downloads the free voice for video ads (Kokoro, Apache 2.0, about 130 MB) into .data/voice. Usage: npm run voice
+import { spawnSync } from "node:child_process"; import { createWriteStream, existsSync, mkdirSync, rmSync, statSync } from "node:fs"; import { Readable } from "node:stream"; import { pipeline } from "node:stream/promises"; import path from "node:path";
+const dir = path.join(process.cwd(), ".data", "voice"), name = "kokoro-int8-multi-lang-v1_0", file = path.join(dir, "voice.tar.bz2"), url = `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/${name}.tar.bz2`;
+if (existsSync(path.join(dir, name, "voices.bin"))) { console.log("The voice is already here."); process.exit(0); } mkdirSync(dir, { recursive: true });
+console.log("Downloading the voice, about 130 MB. This happens once."); const r = await fetch(url).catch(() => null); if (!r?.ok) { console.log("The download didn't start. Check your internet and try again."); process.exit(1); }
+const size = Number(r.headers.get("content-length")); await pipeline(Readable.fromWeb(r.body), createWriteStream(file)).catch(() => {}); if (size && statSync(file).size !== size) { rmSync(file, { force: true }); console.log("The download stopped halfway. Run this again."); process.exit(1); }
+console.log("Unpacking..."); const t = spawnSync("tar", ["xjf", "voice.tar.bz2"], { cwd: dir, stdio: "inherit" }); rmSync(file, { force: true }); if (t.status !== 0 || !existsSync(path.join(dir, name, "voices.bin"))) { rmSync(path.join(dir, name), { recursive: true, force: true }); console.log("It couldn't be unpacked on this computer."); process.exit(1); }
+console.log("Done. New video ads will have a voice. Restart the app if it's running.");

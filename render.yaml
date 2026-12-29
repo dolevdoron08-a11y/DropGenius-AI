@@ -1,0 +1,25 @@
+# Puts DropGenius AI online at render.com: New > Blueprint, pick your repository, and fill in the values it asks for.
+# Free is enough to look around and connect things. Before you sell, change plan to standard: a free server falls asleep
+# after 15 quiet minutes (then nobody sends your orders), and it's too small to make videos.
+services:
+  - type: web
+    name: dropgenius
+    runtime: node
+    plan: free
+    region: frankfurt # next to the database
+    buildCommand: npm ci --include=dev && npm run voice && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_VERSION, value: "22" }
+      - { key: CLOCK, value: "on" }
+      - { key: CRON_SECRET, generateValue: true }
+      # If you already saved keys with this app somewhere else, copy that ENCRYPTION_KEY here instead. Never change it later.
+      - { key: ENCRYPTION_KEY, generateValue: true }
+      - { key: NEXT_PUBLIC_SUPABASE_URL, sync: false }
+      - { key: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, sync: false }
+      - { key: SUPABASE_SECRET_KEY, sync: false }
+      # The email you will sign up with. Only that account can add keys and see the checks.
+      - { key: OWNER_EMAIL, sync: false }
+      # Everything else (Claude, Shopify, email, social) is pasted into the app itself, under Check my setup.
+      # APP_URL isn't needed until you use your own web address.

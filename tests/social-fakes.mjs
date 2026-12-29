@@ -1,0 +1,43 @@
+// Stand-ins for Meta, TikTok, YouTube, Replicate and ElevenLabs, written from their public documentation. They remember what was created and can be told to fail.
+export function createSocial() {
+  const w = { calls: [], faults: [], posts: { instagram: [], facebook: [], tiktok: [], youtube: [] }, box: {}, reel: {}, tt: {}, yt: {}, seq: 100, ads: { campaigns: {}, adsets: {}, ads: {}, videos: {} }, account: { account_status: 1, currency: "USD", name: "Shop", min_daily_budget: 100 }, pixels: [], clips: {}, ytPrivacy: "public", numbers: {}, lockTiktok: false };
+  const j = (b, s = 200, h = {}) => new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json", ...h } }), id = () => String(w.seq++);
+  w.fail = (match, how, times = 1) => w.faults.push({ match, how, times }); // "before" = never arrived, "after" = done but the answer was lost, or a body with a status
+  const form = async (init) => (init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : typeof init.body === "string" ? JSON.parse(init.body) : {});
+  const graph = async (u, init, m) => {
+    const p = u.pathname.replace(/^\/v[\d.]+/, ""), q = u.searchParams, b = await form(init), last = p.split("/").filter(Boolean), node = last[0], edge = last[1];
+    if (m === "POST") {
+      if (edge === "media") { const c = id(); w.box[c] = { status_code: "IN_PROGRESS", caption: b.caption, url: b.video_url, polls: 0 }; return j({ id: c }); }
+      if (edge === "media_publish") { const c = w.box[b.creation_id]; if (c?.status_code !== "FINISHED") return j({ error: { code: 9007, message: "Media not ready" } }, 400); c.status_code = "PUBLISHED"; const x = { id: id(), caption: c.caption, permalink: "https://www.instagram.com/reel/x/", timestamp: new Date().toISOString() }; w.posts.instagram.push(x); return j({ id: x.id }); }
+      if (edge === "video_reels") { if (b.upload_phase === "start") { const v = id(); w.reel[v] = { status: { video_status: "processing", publishing_phase: { status: "not_started" } } }; return j({ video_id: v, upload_url: `https://rupload.facebook.com/video-upload/v26.0/${v}` }); } const r = w.reel[b.video_id]; if (!r.done) { r.done = true; r.text = b.description; w.posts.facebook.push(r); } r.polls = 0; return j({ success: true }); }
+      if (["campaigns", "adsets", "ads"].includes(edge)) { const x = id(); w.ads[edge][x] = { id: x, ...b }; return j({ id: x }); } if (edge === "advideos") { const x = id(); w.ads.videos[x] = { url: b.file_url, polls: 0 }; return j({ id: x }); }
+      for (const k of ["campaigns", "adsets", "ads"]) if (w.ads[k][node]) { Object.assign(w.ads[k][node], b); return j({ success: true }); } return j({ error: { code: 100, message: `Unknown POST ${p}` } }, 400);
+    }
+    if (w.box[node]) { const c = w.box[node]; if (c.status_code === "IN_PROGRESS" && c.polls++ >= 1) c.status_code = "FINISHED"; return j({ id: node, status_code: c.status_code, status: c.status }); }
+    if (edge === "media") return j({ data: w.posts.instagram }); if (w.reel[node]) { const r = w.reel[node]; if (r.done && r.polls++ >= 1) r.status = { video_status: "ready", publishing_phase: { status: "complete", publish_status: "published" } }; return j({ status: r.status, permalink_url: `/reel/${node}/` }); }
+    if (w.ads.videos[node]) return j({ status: { video_status: w.ads.videos[node].polls++ ? "ready" : "processing" } });
+    if (edge === "adspixels") return j({ data: w.pixels }); if (edge === "insights" && w.ads.campaigns[node]) return j({ data: Object.values(w.ads.ads).map((a) => ({ ad_id: a.id, ...w.numbers[a.id] })).filter((x) => x.spend !== undefined) });
+    if (edge === "ads" && w.ads.campaigns[node]) return j({ data: Object.values(w.ads.ads).map((a) => ({ id: a.id, effective_status: a.status })) });
+    if (["campaigns", "adsets", "ads"].includes(edge)) { const v = JSON.parse(q.get("filtering"))[0].value; return j({ data: Object.values(w.ads[edge]).filter((x) => x.name.includes(v)) }); }
+    if (edge === "insights") return j({ data: [["views", 900], ["likes", 40], ["comments", 3], ["shares", 5]].map(([name, value]) => ({ name, values: [{ value }] })) });
+    for (const k of ["campaigns", "adsets", "ads"]) if (w.ads[k][node]) return j({ status: w.ads[k][node].status, effective_status: w.ads[k][node].status }); if (node?.startsWith("act_")) return j(w.account); const post = w.posts.instagram.find((x) => x.id === node); if (post) return j({ permalink: post.permalink }); return j({ error: { code: 100, message: `Unknown GET ${p}` } }, 400);
+  };
+  const tiktok = async (u, init) => { const b = await form(init), ok = (data) => j({ data, error: { code: "ok" } });
+    if (u.pathname === "/v2/oauth/token/") return j({ access_token: "tt2", refresh_token: "ttr2", expires_in: 86400, open_id: "o", scope: "video.upload,video.list" });
+    if (w.lockTiktok && u.pathname.includes("/inbox/")) return j({ error: { code: "spam_risk_too_many_pending_share", message: "x" } }, 403);
+    if (u.pathname === "/v2/post/publish/inbox/video/init/") { const p = `v_inbox~${id()}`; w.tt[p] = { size: b.source_info.video_size, got: 0, status: "PROCESSING_UPLOAD" }; return ok({ publish_id: p, upload_url: `https://open-upload.tiktokapis.com/video/?upload_id=${p}` }); }
+    if (u.pathname === "/v2/post/publish/status/fetch/") { const t = w.tt[b.publish_id]; return ok({ status: t.status, fail_reason: t.why, publicaly_available_post_id: t.post ? [t.post] : [] }); }
+    if (u.pathname === "/v2/video/query/") return ok({ videos: b.filters.video_ids.map((id) => ({ id, share_url: `https://www.tiktok.com/@me/video/${id}`, view_count: 700, like_count: 20, comment_count: 1, share_count: 2 })) }); return j({ error: { code: "invalid_param", message: u.pathname } }, 400); };
+  const google = async (u, init, m) => {
+    if (u.host === "oauth2.googleapis.com") return j({ access_token: "g2", expires_in: 3600 });
+    if (u.pathname === "/upload/youtube/v3/videos" && m === "POST") { const s = id(); w.yt[s] = { meta: JSON.parse(Buffer.from(init.body).toString()), got: null }; return new Response(null, { status: 200, headers: { location: `https://www.googleapis.com/upload/youtube/v3/videos?upload_id=${s}` } }); }
+    if (u.pathname === "/upload/youtube/v3/videos" && m === "PUT") { const s = w.yt[u.searchParams.get("upload_id")], ask = String(init.headers["Content-Range"] ?? "").startsWith("bytes */"); if (ask) return s.got ? j({ id: s.got }) : new Response(null, { status: 308 }); if (!s.got) { s.got = `YT${id()}`; w.posts.youtube.push({ id: s.got, ...s.meta }); } return j({ id: s.got }); }
+    const v = w.posts.youtube.find((x) => x.id === u.searchParams.get("id")); return j({ items: v ? [{ status: { uploadStatus: "processed", privacyStatus: w.ytPrivacy }, statistics: { viewCount: "300", likeCount: "9", commentCount: "2" } }] : [] }); };
+  const replicate = async (u, init, m) => { if (m === "GET" && u.pathname.startsWith("/v1/models/")) return j({ latest_version: { openapi_schema: { components: { schemas: { Input: { properties: { prompt: { type: "string" }, start_image: { type: "string" }, duration: { allOf: [{ $ref: "#/components/schemas/duration" }] }, aspect_ratio: { allOf: [{ $ref: "#/components/schemas/aspect_ratio" }] }, generate_audio: { type: "boolean" } } }, duration: { enum: [5, 10] }, aspect_ratio: { enum: ["16:9", "9:16"] } } } } } });
+    if (m === "POST") { const x = `r${id()}`; w.clips[x] = { input: JSON.parse(init.body).input, polls: 0 }; return j({ id: x, status: "starting" }); } const x = u.pathname.split("/").pop(); return j(w.clips[x].polls++ ? { id: x, status: "succeeded", output: "https://replicate.delivery/x.mp4" } : { id: x, status: "processing" }); };
+  w.files = {}; w.fetch = async (url, init = {}) => {
+    const u = new URL(String(url)), m = init.method ?? "GET"; w.calls.push(`${m} ${u.host}${u.pathname}`); const f = w.faults.find((x) => x.times > 0 && `${m} ${u.href}`.includes(x.match)); if (f) f.times--; if (f?.how === "before") throw new TypeError("network"); if (f && typeof f.how === "object") return j(f.how.body, f.how.status);
+    const r = await (u.host === "graph.facebook.com" ? graph(u, init, m) : u.host === "rupload.facebook.com" ? j({ success: true }) : u.host === "open.tiktokapis.com" ? tiktok(u, init) : u.host === "open-upload.tiktokapis.com" ? ((w.tt[u.searchParams.get("upload_id")].status = "SEND_TO_USER_INBOX"), new Response(null, { status: 201 })) : /googleapis\.com$/.test(u.host) ? google(u, init, m) : u.host === "api.replicate.com" ? replicate(u, init, m) : w.files[u.href] ? new Response(w.files[u.href]) : new Response("no", { status: 404 }));
+    if (f?.how === "after") throw new TypeError("network"); return r;
+  }; return w;
+}

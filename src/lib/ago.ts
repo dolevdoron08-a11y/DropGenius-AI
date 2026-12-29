@@ -1,0 +1,1 @@
+export const ago = (t: string) => { const m = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 60_000)); return m < 1 ? "Just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };

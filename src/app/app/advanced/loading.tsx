@@ -1,0 +1,1 @@
+export default function Loading() { return <div aria-busy="true" aria-label="Loading"><div className="skeleton h-9 w-56 mb-3" /><div className="skeleton h-5 w-80 max-w-full mb-8" /><div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">{[1, 2, 3, 4].map((i) => <div key={i} className="skeleton h-28" />)}</div><div className="skeleton h-72" /></div>; }

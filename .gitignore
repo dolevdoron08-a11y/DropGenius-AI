@@ -1,0 +1,16 @@
+node_modules
+.next
+.data
+.env
+.env.local
+*.tsbuildinfo
+next-env.d.ts
+dist
+public/voice/ort*
+
+# Built installers, downloaded files and your own project
+public/get
+*.whl
+supabase/project.json
+.env*
+!.env.example

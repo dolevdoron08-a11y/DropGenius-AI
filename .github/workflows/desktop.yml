@@ -1,0 +1,40 @@
+# Builds the computer app on real Windows and Mac machines and tries it there. Runs only when the branch "desktop-build" changes.
+name: Computer app
+on: { push: { branches: [desktop-build] } }
+permissions: { contents: write }
+jobs:
+  app:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, name: win }, { os: macos-latest, name: mac }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --ignore-scripts && node scripts/voice-files.mjs && npm run voice
+      - name: Build
+        run: |
+          mkdir -p out; cd desktop
+          if [ "${{ matrix.name }}" = mac ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; T="--target universal-apple-darwin --bundles app,dmg"; else T="--bundles nsis"; fi
+          set -o pipefail; npx --yes @tauri-apps/cli@2 build $T 2>&1 | tee ../out/build.log
+      - name: Install and try it
+        run: |
+          set -x
+          if [ "${{ matrix.name }}" = win ]; then
+            cp desktop/target/release/bundle/nsis/*-setup.exe out/DropGenius-AI-Setup.exe
+            MSYS_NO_PATHCONV=1 ./out/DropGenius-AI-Setup.exe /S; sleep 15; find "$LOCALAPPDATA/DropGenius AI" -type f | tee out/installed.txt
+            APP="$(find "$LOCALAPPDATA/DropGenius AI" -iname 'dropgenius*.exe' | head -1)"
+          else
+            cp desktop/target/universal-apple-darwin/release/bundle/dmg/*.dmg out/DropGenius-AI.dmg
+            hdiutil attach out/DropGenius-AI.dmg -mountpoint /tmp/dg; cp -R "/tmp/dg/DropGenius AI.app" /Applications/; hdiutil detach /tmp/dg
+            codesign -dv --verbose=2 "/Applications/DropGenius AI.app" > out/installed.txt 2>&1; codesign --verify --deep --strict "/Applications/DropGenius AI.app" >> out/installed.txt 2>&1; lipo -archs "/Applications/DropGenius AI.app/Contents/MacOS/"* >> out/installed.txt
+            APP="$(ls -d "/Applications/DropGenius AI.app/Contents/MacOS/"* | head -1)"
+          fi
+          node scripts/desktop-test.mjs "$APP" out 2>&1 | tee out/test.log
+      - name: Hand over
+        if: always()
+        run: |
+          rm -rf out/js; cd out; git init -q -b desktop-out-${{ matrix.name }}; git config user.name build; git config user.email build@users.noreply.github.com
+          git add -A; git commit -qm "Computer app ${{ matrix.name }} ${{ github.sha }} ${{ job.status }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:desktop-out-${{ matrix.name }}
