@@ -4,6 +4,10 @@ An AI platform that helps a complete beginner build and run a dropshipping store
 
 Built with Next.js 16, React 19, TypeScript, Tailwind CSS 4, Supabase (Postgres) and the Gemini and Claude APIs.
 
+![Three phone screens: the start page, full autopilot, and free ways to share a product](docs/screens.png)
+
+*Screens from the app, shown with test data.*
+
 ## Why it exists
 
 Most store tools assume you already know the business. DropGenius AI is for someone who doesn't: six steps, one big button each, everyday words. The hard part is making automation safe when real money is involved, so the project puts most of its effort there.
